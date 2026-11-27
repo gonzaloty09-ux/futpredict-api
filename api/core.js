@@ -231,6 +231,19 @@ export function buildProbs(hL, aL, sampleN, rho, prior) {
   let pd = Math.round(b + (d / tot * 100 - b) * s);
   let pa = Math.round(b + (aW / tot * 100 - b) * s);
   if (ph + pd + pa !== 100) pa = 100 - ph - pd;
+  // Factor de empate (2026-11-27): el modelo da 28,4% de media al empate y la
+  // realidad es 21,6% (CSV nuevo n=1577 terminados). x0,75 renormalizado:
+  // Brier modelo 0,627->0,619 en todo el historial y 0,607->0,600 en el lote
+  // nuevo (16-27/11, n=225); la mezcla re-blendeada mejora 0,570->0,567 en el
+  // lote nuevo con mercado. No cambia ningun pick (0 flips en 1475 filas) y
+  // no toca el top de marcadores ni las probs de mercado (el mercado ya da
+  // 23,8% al empate, casi calibrado). Un solo cambio: juzgar en el proximo
+  // lote antes de tocar nada mas. MARKET_W se queda en 0,55.
+  var DRAW_F = 0.75;
+  var _t = ph + pd * DRAW_F + pa;
+  ph = Math.round(ph * 100 / _t);
+  pd = Math.round(pd * DRAW_F * 100 / _t);
+  pa = 100 - ph - pd;
   return { probs: { home: ph, draw: pd, away: pa }, top: sc.slice(0, 3) };
 }
 export async function fd(path, token, ms) {
