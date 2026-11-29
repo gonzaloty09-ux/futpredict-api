@@ -480,7 +480,20 @@ export default async function handler(req, res) {
         const ttl = e.fail ? 3 * 60 * 1000 : (e.ttlO || (soon[s] ? 8 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000));
         return now - e.ts > ttl;
       });
-      need.sort(function (a, b) { return (soonN[b] || 0) - (soonN[a] || 0); });
+      // 2026-11-29: prioridad por antigüedad del caché (round-robin) en vez de
+      // solo por partidos a <36h. Antes, Europa/Conference (1 partido por semana)
+      // quedaban siempre detrás de las ligas diarias y su caché caducaba sin
+      // refrescarse: 0/18 con mercado en el lote nuevo. Con este orden, el
+      // deporte con el caché más viejo se refresca primero y todos rotan en
+      // ~1 día (el auto-log corre cada 2h). No gasta más cuota: sigue siendo
+      // slice(0, 2) por llamada. Deportes nunca descargados (sin caché) van
+      // primero (edad infinita).
+      need.sort(function (a, b) {
+        const ta = ODDS[a] ? now - ODDS[a].ts : Infinity;
+        const tb = ODDS[b] ? now - ODDS[b].ts : Infinity;
+        if (tb !== ta) return tb - ta;
+        return (soonN[b] || 0) - (soonN[a] || 0);
+      });
       // B10: condición de carrera aceptada y documentada — dos instancias pueden leer el mismo
       // ODDS_LEFT y gastar por encima del umbral de 60. El margen es de unas pocas requests y el
       // umbral es un colchón de seguridad (el plan gratuito da 500/mes), no un límite duro.
