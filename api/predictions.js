@@ -28,6 +28,14 @@ async function ensureNrCol() {
     NR_COL_OK = true;
   } catch (e) { /* best-effort */ }
 }
+let OC_COL_OK = false;
+async function ensureOcCol() {
+  if (OC_COL_OK) return;
+  try {
+    await dbq('alter table preds add column if not exists odds_close jsonb', [], 8000);
+    OC_COL_OK = true;
+  } catch (e) { /* best-effort */ }
+}
 async function ensureSpCols() {
   if (SP_COLS_OK) return;
   try {
@@ -587,21 +595,22 @@ export default async function handler(req, res) {
     // Best-effort: si el guardado falla, se devuelve el resumen con el error y el
     // próximo run reintenta (los upserts son idempotentes).
     if (req.query.auto === '1') {
-      const summary = { saved1x2: 0, savedSp: 0, resultsUpdated: 0, skipped: 0, error: null };
+      const summary = { saved1x2: 0, savedSp: 0, resultsUpdated: 0, skipped: 0, oddsRefreshed: 0, clvFixed: 0, error: null };
       try {
         await ensureSpCols();
         await ensureNrCol();
+        await ensureOcCol();
         await dbq('create table if not exists preds (id text primary key, home text, away text, league text, pred text, score_pred text, pr jsonb, pm jsonb, pk jsonb, odds_open jsonb, odds_last jsonb, estado text default \'pend\', rs text, clv double precision, norating boolean default false, created_at timestamptz default now(), updated_at timestamptz default now())', [], 8000);
         const ids = out.map(function (p) { return String(p.id); });
         const existing = {};
         if (ids.length) {
-          const rows = await dbq('select id, estado, sp, pred from preds where id = any($1)', [ids], 8000);
+          const rows = await dbq('select id, estado, sp, pred, odds_open, odds_close from preds where id = any($1)', [ids], 8000);
           rows.forEach(function (r) { existing[r.id] = r; });
         }
         const triArr = function (o) { return o ? [o.home, o.draw, o.away] : null; };
         const js = function (x) { return x == null ? null : JSON.stringify(x); };
         const nowMs = Date.now();
-        const toSave = [], spOnly = [], resUp = [];
+        const toSave = [], spOnly = [], resUp = [], oddsUp = [];
         out.forEach(function (p) {
           const tMs = p.time ? new Date(p.time).getTime() : 0;
           const ex = existing[String(p.id)];
@@ -610,7 +619,14 @@ export default async function handler(req, res) {
             const picks = (p.sp && Array.isArray(p.sp)) ? p.sp.filter(function (r) { return r && r.k && r.k !== 'pos' && r.line != null && r.p != null; })
               .map(function (r) { return { k: r.k, line: r.line, dir: String(r.pick || '').indexOf('Más') === 0 ? 'o' : 'u', p: r.p }; }) : [];
             if (!ex) toSave.push({ p: p, picks: picks });
-            else if (!ex.sp && picks.length) spOnly.push({ id: String(p.id), picks: picks });
+            else {
+              if (!ex.sp && picks.length) spOnly.push({ id: String(p.id), picks: picks });
+              // CLV: refrescar odds_last en partidos próximos ya guardados; si
+              // falta <3h para el inicio y odds_close sigue nulo, fijar el
+              // cierre con las cuotas actuales (el feed ya no lista el partido
+              // tras el final, así que el cierre debe capturarse antes).
+              if (p.odds) oddsUp.push({ id: String(p.id), odds: p.odds, closeIt: (tMs - nowMs) < 3 * 3600000 && !ex.odds_close, open: ex.odds_open, pred: ex.pred });
+            }
           } else if (finished && ex && ex.estado === 'pend' && ex.pred != null) {
             // El resultado se juzga contra el pick GUARDADO (ex.pred), no contra
             // el pick del run actual (p.main): el run actual recalcula las
@@ -647,6 +663,28 @@ export default async function handler(req, res) {
           return dbq('update preds set estado=$2, rs=$3, updated_at=now() where id=$1 and estado=\'pend\'', [r.id, r.estado, r.rs], 8000);
         }));
         summary.resultsUpdated += resUp.length;
+        // Cierre + CLV: coalesce no pisa un odds_close ni un CLV ya capturados
+        // (mismo patrón que api/log.js). Si closeIt es falso, $3/$4 son null y
+        // no cambian nada: solo se refresca odds_last. No gasta cuota extra:
+        // reutiliza las cuotas que el refresco ya descargó.
+        await Promise.all(oddsUp.map(function (r) {
+          let clv = null;
+          if (r.closeIt) {
+            // Misma fórmula que el frontend (index.html, A5): CLV sobre el lado
+            // apostado, con 1 decimal. odds_open puede venir como objeto o texto.
+            const SK = { home: 'h', draw: 'd', away: 'a' };
+            const k = SK[r.pred];
+            let oo = null;
+            try { oo = (typeof r.open === 'string') ? JSON.parse(r.open) : r.open; } catch (e) { oo = null; }
+            const o = (oo && k) ? Number(oo[k]) : NaN;
+            const c = (r.odds && k) ? Number(r.odds[k]) : NaN;
+            if (o > 0 && c > 0) clv = +((o / c - 1) * 100).toFixed(1);
+          }
+          return dbq('update preds set odds_last=$2, odds_close=coalesce(preds.odds_close,$3), clv=coalesce(preds.clv,$4), updated_at=now() where id=$1',
+            [r.id, JSON.stringify(r.odds), r.closeIt ? JSON.stringify(r.odds) : null, clv], 8000);
+        }));
+        summary.oddsRefreshed += oddsUp.length;
+        summary.clvFixed += oddsUp.filter(function (r) { return r.closeIt; }).length;
       } catch (e) { summary.error = 'guardado parcial (el próximo run reintenta)'; }
       return res.status(200).json({ ok: true, auto: true, summary: summary, count: out.length, generated: new Date().toISOString() });
     }
