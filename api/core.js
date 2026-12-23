@@ -129,6 +129,15 @@ export function mapLeague(name) {
   if (n.indexOf('sudamericana') !== -1) return 'soccer_conmebol_sudamericana';
   if (n.indexOf('brasileiro') !== -1 || n.indexOf('brasileirão') !== -1) return 'soccer_brazil_campeonato';
   if (n.indexOf('mls') !== -1 || n.indexOf('major league soccer') !== -1) return 'soccer_usa_mls';
+  // Primeras divisiones sin rama hasta 2026-12-23: 272 terminados con 0% de mercado
+  // (Escocia, México, Argentina, Turquía, Bélgica). Claves verificadas en
+  // the-odds-api.com/sports-odds-data/sports-apis.html el 2026-12-23.
+  if (n.indexOf('scottish premiership') !== -1) return 'soccer_spl';
+  if (n.indexOf('liga mx') !== -1) return 'soccer_mexico_ligamx';
+  if (n.indexOf('liga profesional') !== -1) return 'soccer_argentina_primera_division';
+  if (n.indexOf('süper lig') !== -1 || n.indexOf('super lig') !== -1) return 'soccer_turkey_super_league';
+  // OJO: "Saudi Pro League" también contiene "pro league": exigir Bélgica.
+  if (n.indexOf('pro league') !== -1 && (n.indexOf('bélgica') !== -1 || n.indexOf('belgica') !== -1 || n.indexOf('belgium') !== -1)) return 'soccer_belgium_first_div';
   if (n.indexOf('world cup') !== -1 || n.indexOf('mundial') !== -1) return 'soccer_fifa_world_cup';
   return null;
 }
